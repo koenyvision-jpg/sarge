@@ -95,13 +95,13 @@ export function compileSession(session) {
         const items = block.items || []
         const holds = []
         for (let r = 1; r <= rounds; r++) {
-          items.forEach(item => {
-            for (const side of item.sides ? ['Left', 'Right'] : [null]) holds.push({ item, side, r })
+          items.forEach((item, exIndex) => {
+            for (const side of item.sides ? ['Left', 'Right'] : [null]) holds.push({ item, side, r, exIndex })
           })
         }
-        holds.forEach(({ item, side, r }, i) => {
+        holds.forEach(({ item, side, r, exIndex }, i) => {
           steps.push({
-            ...base, id: id(), kind: 'timed', exerciseId: item.exerciseId,
+            ...base, id: id(), kind: 'timed', exIndex, exerciseId: item.exerciseId,
             durationSec: item.holdSec || 30, side, setNo: r, setsTotal: rounds,
             label: getExercise(item.exerciseId).name, target: side ? `${side} side` : 'Hold',
           })
@@ -143,6 +143,7 @@ function setStep(base, id, e, setNo, setsTotal, exIndex) {
     setNo, setsTotal, label: getExercise(e.exerciseId).name,
     target: { reps: e.reps, load: e.load ?? null, rpe: e.rpe ?? null },
     expectedSec: expectedSetSec(e.reps),
+    ...(e.edited ? { edited: e.edited } : {}), // when reps/load were changed mid-workout
   }
 }
 
@@ -195,7 +196,7 @@ export function startWorkout({ session, plannedSession, adjustments = [], enviro
   }
 }
 
-const clockOf = (state, now) => state.pausedAt ?? now
+export const clockOf = (state, now) => state.pausedAt ?? now
 
 export function stepElapsedSec(state, now) {
   return Math.max(0, (clockOf(state, now) - state.stepStartedAt) / 1000)
@@ -441,7 +442,7 @@ export function mainRest(block) {
 const restFieldOf = step => step.restField ?? (step.label === 'Rest' ? 'restSec' : null)
 
 /** Record a mid-workout edit, folding repeated edits of the same thing into one adjustment. */
-function noteEdit(state, adj, same) {
+export function noteEdit(state, adj, same) {
   const list = [...state.adjustments]
   const i = list.findIndex(a => a.at === 'during' && a.type === adj.type && same(a))
   const from = i >= 0 ? list[i].from : adj.from
@@ -517,14 +518,16 @@ export function reorderBlocks(state, order) {
   const steps = [...state.steps.slice(0, start), ...next.flatMap(id => groups.get(id))]
     .map(s => (indexOf.has(s.blockId) && indexOf.get(s.blockId) !== s.blockIndex ? { ...s, blockIndex: indexOf.get(s.blockId) } : s))
   const newOrder = blocks.map(b => b.id)
-  const adjustments = noteEdit(state, { type: 'reorder', from: oldOrder, to: newOrder, at: 'during' }, () => true)
+  const adjustments = noteEdit(state, { type: 'reorder', from: oldOrder, to: newOrder, at: 'during' }, a => !a.blockId)
   return { ...state, session: { ...state.session, blocks }, steps, adjustments }
 }
+
+const KEEPABLE = new Set(['rest', 'reorder', 'sets', 'reps', 'load', 'swap', 'add', 'remove'])
 
 /** Mark this workout's mid-workout edits as "keep for future sessions" (the coach updates the plan). */
 export function setKeepEdits(state, keep) {
   const adjustments = state.adjustments.map(a => {
-    if (a.at !== 'during' || (a.type !== 'rest' && a.type !== 'reorder')) return a
+    if (a.at !== 'during' || !KEEPABLE.has(a.type)) return a
     const rest = Object.fromEntries(Object.entries(a).filter(([k]) => k !== 'keep'))
     return keep ? { ...rest, keep: true } : rest
   })

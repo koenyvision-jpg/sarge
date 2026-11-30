@@ -28,6 +28,16 @@ export function moveBlock(session, blockId, dir) {
   return { ...session, blocks }
 }
 
+/** Move one exercise (or hold) up or down inside its block. */
+export function moveExercise(block, i, dir) {
+  const field = block.type === 'hold' ? 'items' : 'exercises'
+  const list = [...(block[field] || [])]
+  const j = i + dir
+  if (j < 0 || j >= list.length) return block
+  ;[list[i], list[j]] = [list[j], list[i]]
+  return { ...block, [field]: list }
+}
+
 /** Exercise ids used by a block, with a path to update each one. */
 export function blockExercises(block) {
   if (block.type === 'interval' || block.type === 'cardio') return [{ exerciseId: block.exerciseId, key: 'self' }]
@@ -126,6 +136,10 @@ export function diffSession(original, edited, { fromEnv, toEnv } = {}) {
     }
     const oList = (b.type === 'hold' ? o.items : o.exercises) || []
     const eList = (b.type === 'hold' ? b.items : b.exercises) || []
+    const oIds = oList.map(x => x.exerciseId), eIds = eList.map(x => x.exerciseId)
+    if (oIds.join() !== eIds.join() && [...oIds].sort().join() === [...eIds].sort().join()) {
+      out.push({ type: 'reorder', blockId: b.id, from: oIds, to: eIds, at: 'before' })
+    }
     const matched = new Set()
     eList.forEach((e, i) => {
       // Match by exercise id first, else by position (= a swap).
@@ -164,7 +178,9 @@ function describe(a) {
     case 'swap': return `Swapped ${name(a.from)} → ${name(a.to)}`
     case 'remove': return `Removed ${a.exerciseIds.map(name).join(', ')}`
     case 'add': return `Added ${a.exerciseIds.map(name).join(', ')}`
-    case 'reorder': return a.at === 'during' ? 'Changed the block order mid-workout' : 'Changed the order'
+    case 'reorder':
+      if (a.blockId) return 'Changed the exercise order in a block'
+      return a.at === 'during' ? 'Changed the block order mid-workout' : 'Changed the order'
     case 'rest':
       if (a.at !== 'during') break
       return `${a.field === 'restBetweenSec' ? 'Rest between moves' : 'Rest'}${a.exerciseId ? ` for ${name(a.exerciseId)}` : ''}: ${fmtSec(a.from)} → ${fmtSec(a.to)} mid-workout`

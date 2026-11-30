@@ -446,3 +446,20 @@ a.btn { text-decoration: none; }
 .ov-num { width: 28px; flex: none; text-align: center; color: var(--text-3); font-weight: 750; padding-top: 2px; }
 .drag-handle { width: 28px; height: 28px; flex: none; display: inline-flex; align-items: center; justify-content: center; color: var(--text-3); touch-action: none; cursor: grab; }
 .dragging .drag-handle { cursor: grabbing; color: var(--accent); }
+
+/* Typed numbers, live editing, sheet swipe */
+.stepper button.val, .stepper input.val { width: 64px; height: 40px; padding: 0; background: transparent; border: none; border-radius: 10px; color: var(--text); text-align: center; white-space: nowrap; }
+.stepper button.val.typable { text-decoration: underline dotted var(--text-3); text-underline-offset: 5px; text-decoration-thickness: 2px; font-size: 18px; font-weight: 750; }
+.stepper input.val { background: var(--surface-3); box-shadow: 0 0 0 2px var(--accent); outline: none; min-height: 0; }
+.stepper.big button.val, .stepper.big input.val { width: 112px; height: 56px; font-size: 34px; font-weight: 750; }
+.stepper button.val { width: auto; padding: 0 4px; }
+.stepper.big button.val { width: 112px; }
+.sheet { overscroll-behavior: contain; }
+.sheet .grabber { box-sizing: content-box; padding: 10px 60px; margin: -10px auto 4px; background-clip: content-box; border-radius: 0; touch-action: none; }
+.block-side { display: flex; flex-direction: column; align-items: center; gap: 6px; flex: none; }
+.move-btn { width: 36px; height: 32px; border-radius: 10px; background: var(--surface-3); color: var(--text-2); font-size: 16px; }
+.move-btn:disabled { opacity: 0.35; }
+.ov-edit { border-top: 1px solid var(--border); margin-top: 8px; padding-top: 12px; }
+.logged-set + .logged-set { border-top: 1px solid var(--border); }
+.logged-head { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 42px; text-align: left; color: var(--text); }
+.fix-chip { align-self: center; max-width: 100%; min-width: 0; }

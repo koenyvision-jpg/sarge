@@ -1,7 +1,77 @@
 /* eslint-disable react-refresh/only-export-components */
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+
+const CLOSE_DRAG_PX = 110
+const FLICK_PX_PER_MS = 0.5
+
+/**
+ * Swipe a sheet down to close it. Takes over only when the sheet is scrolled to the top (or the
+ * swipe starts on the grabber), so scrolling the content still works.
+ */
+function useSwipeDown(open, onClose) {
+  const sheet = useRef(null)
+  const close = useRef(onClose)
+  useEffect(() => { close.current = onClose })
+  useEffect(() => {
+    const el = sheet.current
+    if (!open || !el) return
+    let g = null
+    let timer = null
+    const place = (y, animate) => {
+      el.style.transition = animate ? 'transform 0.2s ease-out' : 'none'
+      el.style.transform = y ? `translateY(${y}px)` : ''
+    }
+    const down = e => {
+      g = null
+      if (e.touches.length !== 1 || !close.current) return
+      if (e.target.closest('input, textarea, select, .drag-handle')) return
+      const grab = !!e.target.closest('.grabber')
+      if (!grab && el.scrollTop > 0) return
+      const t = e.touches[0]
+      g = { x: t.clientX, y: t.clientY, at: e.timeStamp, dy: 0, on: false }
+    }
+    const move = e => {
+      if (!g) return
+      const t = e.touches[0]
+      const dx = t.clientX - g.x, dy = t.clientY - g.y
+      if (!g.on) {
+        if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return
+        if (dy <= 0 || Math.abs(dx) > dy) { g = null; return }
+        g.on = true
+        // The entry animation would otherwise override the transform.
+        el.style.animation = 'none'
+      }
+      e.preventDefault()
+      g.dy = Math.max(0, dy)
+      place(g.dy, false)
+    }
+    const up = e => {
+      if (!g?.on) { g = null; return }
+      const speed = g.dy / Math.max(1, e.timeStamp - g.at)
+      const shut = e.type === 'touchend' && (g.dy > CLOSE_DRAG_PX || (g.dy > 30 && speed > FLICK_PX_PER_MS))
+      g = null
+      if (!shut) return place(0, true)
+      place(el.offsetHeight, true)
+      timer = setTimeout(() => { close.current?.() }, 180)
+    }
+    el.addEventListener('touchstart', down, { passive: true })
+    el.addEventListener('touchmove', move, { passive: false })
+    el.addEventListener('touchend', up)
+    el.addEventListener('touchcancel', up)
+    return () => {
+      clearTimeout(timer)
+      el.removeEventListener('touchstart', down)
+      el.removeEventListener('touchmove', move)
+      el.removeEventListener('touchend', up)
+      el.removeEventListener('touchcancel', up)
+    }
+  }, [open])
+  return sheet
+}
 
 export function Sheet({ open, onClose, children, dismissable = true }) {
+  const sheet = useSwipeDown(open, dismissable ? onClose : null)
   useEffect(() => {
     if (!open) return
     const prev = document.body.style.overflow
@@ -9,23 +79,50 @@ export function Sheet({ open, onClose, children, dismissable = true }) {
     return () => { document.body.style.overflow = prev }
   }, [open])
   if (!open) return null
-  return (
-    <div className="backdrop" onClick={dismissable ? onClose : undefined}>
-      <div className="sheet" role="dialog" aria-modal="true" onClick={e => e.stopPropagation()}>
+  // On <body>, so a sheet opened from inside another sheet isn't trapped in it.
+  return createPortal(
+    <div className="backdrop" onClick={e => { e.stopPropagation(); if (dismissable) onClose() }}>
+      <div ref={sheet} className="sheet" role="dialog" aria-modal="true" onClick={e => e.stopPropagation()}>
         <div className="grabber" />
         {children}
       </div>
-    </div>
+    </div>,
+    document.body,
   )
 }
 
-export function Stepper({ value, onChange, step = 1, min = 0, max = 9999, format = v => v, big = false, label }) {
+/** Tap − / +, or tap the number to type it. `typing={false}` for values that aren't plain numbers (times). */
+export function Stepper({ value, onChange, step = 1, min = 0, max = 9999, format = v => v, big = false, label, decimal = false, typing = true }) {
+  const [text, setText] = useState(null) // not null: typing
+  const round = v => (decimal ? Math.round(v * 100) / 100 : Math.round(v))
   const clamp = v => Math.min(max, Math.max(min, Math.round(v * 100) / 100))
+  const bump = d => { setText(null); onChange(clamp((value || 0) + d)) }
+  const read = t => {
+    const v = Number(t.trim().replace(',', '.'))
+    return t.trim() !== '' && Number.isFinite(v) ? round(v) : null
+  }
+  // Every keystroke counts, so tapping Done straight after typing logs what you see.
+  const type = t => {
+    setText(t)
+    const v = read(t)
+    if (v != null && v >= min && v <= max) onChange(v)
+  }
+  const finish = () => {
+    const v = read(text ?? '')
+    if (v != null && clamp(v) !== value) onChange(clamp(v))
+    setText(null)
+  }
   return (
     <div className={`stepper${big ? ' big' : ''}`} aria-label={label}>
-      <button type="button" aria-label={`Decrease ${label || ''}`} onClick={() => onChange(clamp((value || 0) - step))}>−</button>
-      <div className="val">{format(value)}</div>
-      <button type="button" aria-label={`Increase ${label || ''}`} onClick={() => onChange(clamp((value || 0) + step))}>+</button>
+      <button type="button" aria-label={`Decrease ${label || ''}`} onClick={() => bump(-step)}>−</button>
+      {text != null ? (
+        <input className="val" autoFocus inputMode={decimal ? 'decimal' : 'numeric'} enterKeyHint="done" aria-label={`Type ${label || 'value'}`}
+          value={text} onChange={e => type(e.target.value)} onBlur={finish} onFocus={e => e.target.select()}
+          onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur() }} />
+      ) : typing ? (
+        <button type="button" className="val typable" aria-label={`Type ${label || 'value'}`} onClick={() => setText(value ? String(value) : '')}>{format(value)}</button>
+      ) : <div className="val">{format(value)}</div>}
+      <button type="button" aria-label={`Increase ${label || ''}`} onClick={() => bump(step)}>+</button>
     </div>
   )
 }

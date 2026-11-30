@@ -2,11 +2,13 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import './styles.css'
 import App from './App.jsx'
+import WorkoutAudio from './components/WorkoutAudio.jsx'
 import { StoreProvider } from './lib/store.jsx'
 
 createRoot(document.getElementById('root')).render(
   <StrictMode>
     <StoreProvider>
+      <WorkoutAudio />
       <App />
     </StoreProvider>
   </StrictMode>,

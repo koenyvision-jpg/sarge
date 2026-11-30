@@ -19,9 +19,9 @@ const PERSISTED = [
 ]
 
 // Bump when contract/SCHEMA.md or the exercise library changes, so the repo copy is refreshed.
-const CONTRACT_VERSION = 11
+const CONTRACT_VERSION = 12
 
-const DEFAULT_SETTINGS = { sound: true, voice: false, claudeProjectUrl: '' }
+const DEFAULT_SETTINGS = { sound: true, voice: false, audioMode: 'mix', claudeProjectUrl: '' }
 
 const INITIAL = {
   loaded: false,

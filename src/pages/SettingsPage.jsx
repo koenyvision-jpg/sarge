@@ -108,8 +108,23 @@ export default function SettingsPage() {
           <span>Voice <span className="small faint">(announces the next exercise)</span></span>
           <input type="checkbox" style={{ width: 22, height: 22 }} checked={settings.voice} onChange={e => store.updateSettings({ voice: e.target.checked })} />
         </label>
+        {settings.sound && (
+          <div className="stack tight">
+            <div className="field-label">Music and background</div>
+            <div className="chips">
+              <button className={`chip${settings.audioMode !== 'background' ? ' on' : ''}`} onClick={() => store.updateSettings({ audioMode: 'mix' })}>Mix with music</button>
+              <button className={`chip${settings.audioMode === 'background' ? ' on' : ''}`} onClick={() => store.updateSettings({ audioMode: 'background' })}>Play in background</button>
+            </div>
+            <div className="tiny faint">
+              {settings.audioMode === 'background'
+                ? 'Cues keep playing with the phone locked or another app open. iOS stops Spotify and other music while a workout runs.'
+                : 'Spotify keeps playing under the cues. Cues only sound while Sarge is on screen, with the ringer switch on.'}
+              {' '}iOS doesn't let web apps do both.
+            </div>
+          </div>
+        )}
         <button className="btn small" onClick={() => { unlockAudio(); cues.go(); say('Rest over. Back to work.') }}>Test sound</button>
-        <div className="tiny faint">iPhones don't let web apps vibrate, and sounds only play while Sarge is on screen. Turn the volume up.</div>
+        <div className="tiny faint">iPhones don't let web apps vibrate. Turn the volume up.</div>
       </div>
 
       <div className="section-title">Data</div>

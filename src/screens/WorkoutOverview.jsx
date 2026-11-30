@@ -1,18 +1,31 @@
 import { useRef, useState } from 'react'
-import { blockTitle, mainRest, movableBlockIds, reorderBlocks, setBlockRest, setKeepEdits } from '../lib/engine.js'
+import { blockTitle, lastPerformance, mainRest, movableBlockIds, reorderBlocks, setBlockRest, setKeepEdits } from '../lib/engine.js'
 import { blockExercises } from '../lib/adjust.js'
 import { getExercise } from '../lib/exercises.js'
 import { formatDuration } from '../lib/dates.js'
+import { addLiveExercise, editBlock, loggedSets, removeLiveBlock, removeLiveExercise } from '../lib/liveEdit.js'
+import { swapExercise } from '../lib/adjust.js'
+import { useStore } from '../lib/store.jsx'
+import { AddSheet, BlockEditor, SwapSheet } from '../components/BlockEditor.jsx'
+import { LoggedSets } from '../components/LoggedSets.jsx'
 import { Stepper } from '../components/ui.jsx'
 
 const REST_STEP = { restSec: [15, 15, 600], restBetweenSec: [5, 5, 120] } // step, min, max
 
 /**
- * The whole workout as blocks, mid-workout. Rests can be changed and blocks that haven't
- * started can be dragged into a new order. Changes apply to this session; "keep" asks the coach
+ * The whole workout as blocks, mid-workout. Blocks that aren't finished can be edited, removed or
+ * (if they haven't started) dragged into a new order; done sets can be corrected; exercises can be added. Changes apply to this session; "keep" asks the coach
  * to carry them into the plan.
  */
-export default function WorkoutOverview({ w, update }) {
+export default function WorkoutOverview({ w, update, records }) {
+  const { environments } = useStore()
+  const env = environments.find(e => e.id === w.environment) || environments[0]
+  const [openId, setOpenId] = useState(null)
+  const [swap, setSwap] = useState(null) // { blockId, key, exerciseId }
+  const [adding, setAdding] = useState(false)
+  const [confirmRemove, setConfirmRemove] = useState(null)
+  const toggle = id => { setOpenId(openId === id ? null : id); setConfirmRemove(null) }
+  const blockOf = id => w.session.blocks.find(b => b.id === id)
   const movable = movableBlockIds(w)
   const [drag, setDrag] = useState(null)
   const rows = useRef({})
@@ -70,7 +83,7 @@ export default function WorkoutOverview({ w, update }) {
     <div className="stack">
       <div>
         <h2>Workout</h2>
-        <div className="small muted">Changes apply to this session.{movable.length > 1 ? ' Drag ≡ to reorder blocks that haven\'t started.' : ''}</div>
+        <div className="small muted">Tap Edit to change weight, reps, sets or exercises, or fix a set you've done.{movable.length > 1 ? ' Drag ≡ to change the order.' : ''}</div>
       </div>
 
       <div className="list ov-list">
@@ -80,6 +93,9 @@ export default function WorkoutOverview({ w, update }) {
           const canDrag = movable.includes(b.id) && movable.length > 1
           const dy = offset(b.id)
           const names = [...new Set(blockExercises(b).map(e => getExercise(e.exerciseId).name))].join(' · ')
+          const open = openId === b.id
+          const hasLogged = loggedSets(w, s => s.blockId === b.id).length > 0
+          const rounds = Math.max(1, ...w.steps.filter((s, k) => s.blockId === b.id && !s.warmup && s.setNo && (k < w.index || (k === w.index && st === 'now'))).map(s => s.setNo))
           const [step, min, max] = REST_STEP[rest?.field] || []
           return (
             <div key={b.id} ref={el => { rows.current[b.id] = el }}
@@ -100,22 +116,64 @@ export default function WorkoutOverview({ w, update }) {
                   <span className="bold ellipsis">{blockTitle(b)}</span>
                   {st === 'now' && <span className="badge accent">Now</span>}
                   {st === 'setup' && <span className="badge accent">Up next</span>}
+                  <span className="grow" />
+                  {(st !== 'done' || hasLogged) && (
+                    <button type="button" className="btn small" aria-expanded={open} onClick={() => toggle(b.id)}>{open ? 'Close' : st === 'done' ? 'Fix' : 'Edit'}</button>
+                  )}
                 </div>
                 {names && names !== blockTitle(b) && <div className="tiny faint ellipsis">{names}</div>}
-                {rest && (st === 'done' ? (
+                {rest && !open && (st === 'done' ? (
                   <div className="tiny faint tnum">Rest {formatDuration(rest.sec)}</div>
                 ) : (
                   <div className="row between">
                     <span className="small muted">{rest.field === 'restBetweenSec' ? 'Rest between' : b.type === 'superset' || b.type === 'circuit' ? 'Rest after round' : 'Rest'}</span>
-                    <Stepper label={`rest for ${blockTitle(b)}`} value={rest.sec} step={step} min={min} max={max}
+                    <Stepper typing={false} label={`rest for ${blockTitle(b)}`} value={rest.sec} step={step} min={min} max={max}
                       format={formatDuration} onChange={sec => update(setBlockRest(w, b.id, sec))} />
                   </div>
                 ))}
+                {open && (
+                  <div className="stack ov-edit">
+                    {hasLogged && (
+                      <div className="stack tight">
+                        <div className="field-label">Done sets</div>
+                        <LoggedSets w={w} update={update} filter={s => s.blockId === b.id} showName={b.type !== 'single'} />
+                      </div>
+                    )}
+                    {st !== 'done' && (
+                      <>
+                        {hasLogged && <div className="field-label">Still to do</div>}
+                        <BlockEditor block={b} minRounds={st === 'now' ? rounds : 1} canMove={st !== 'now'}
+                          last={id => lastPerformance(id, records)}
+                          onChange={fn => update(editBlock(w, b.id, fn(structuredClone(b)), Date.now()))}
+                          onRemoveExercise={k => update(removeLiveExercise(w, b.id, k, Date.now()))}
+                          onSwap={(key, exerciseId) => setSwap({ blockId: b.id, key, exerciseId })} />
+                        <button type="button" className="btn small danger" onClick={() => {
+                          if (confirmRemove !== b.id) return setConfirmRemove(b.id)
+                          update(removeLiveBlock(w, b.id, Date.now()))
+                          setOpenId(null)
+                        }}>
+                          {confirmRemove === b.id ? 'Tap again to remove' : st === 'now' ? 'Remove the rest of this block' : 'Remove block'}
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
           )
         })}
       </div>
+
+      <button type="button" className="btn outline block" onClick={() => setAdding(true)}>+ Add exercise</button>
+
+      <SwapSheet swap={swap} equipment={env.equipment} envName={env.name} onClose={() => setSwap(null)}
+        onPick={toId => {
+          const next = swapExercise({ blocks: [blockOf(swap.blockId)] }, swap.blockId, swap.key, toId).blocks[0]
+          update(editBlock(w, swap.blockId, next, Date.now()))
+          setSwap(null)
+        }} />
+      <AddSheet open={adding} equipment={env.equipment} onClose={() => setAdding(false)}
+        onPick={id => { update(addLiveExercise(w, id)); setAdding(false) }} />
 
       <label className="row check-row" style={{ gap: 12 }}>
         <input type="checkbox" checked={!!w.keepEdits} onChange={e => update(setKeepEdits(w, e.target.checked))} />

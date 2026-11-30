@@ -148,7 +148,10 @@ mid-workout; time added shows up in `overSec` / `restOverSec`.
 Mid-workout the user can also change a block's rest (`{ "type": "rest", "blockId": "b1", "exerciseId": "back-squat",
 "field": "restSec", "from": 180, "to": 150, "at": "during" }`; `field` is `restSec` or `restBetweenSec`) and reorder
 blocks that hadn't started (`{ "type": "reorder", "from": [...block ids], "to": [...block ids], "at": "during" }`).
-These apply to that workout only. **`"keep": true` on a `rest` or `reorder` adjustment is a request**: the user wants the
+They can also change sets, reps, load and rounds of work not yet done, swap, add or remove exercises, all with
+`"at": "during"`. A `remove` during the workout means the rest of that block: sets done before it are still in `blocks`.
+A `reorder` with a `blockId` is the exercise order inside that block (`from`/`to` are exercise ids).
+These apply to that workout only. **`"keep": true` on any of these adjustments is a request**: the user wants the
 change in future sessions of this kind. Apply it when you next write `plan/current.json` (or say why not) and mention it in the debrief.
 
 **`exerciseNotes`** (optional) — notes the user typed on a specific exercise during the workout, in workout order.

@@ -2,8 +2,10 @@ import { useMemo, useState } from 'react'
 import { useStore } from '../lib/store.jsx'
 import { formatDuration } from '../lib/dates.js'
 import { buildWorkoutRecord, estimateByBlock, findPRs, listExerciseNotes, noteKey, setExerciseNote } from '../lib/engine.js'
+import { loggedSets } from '../lib/liveEdit.js'
 import { describeAdjustment } from '../lib/adjust.js'
 import { toast } from '../components/ui.jsx'
+import { LoggedSets } from '../components/LoggedSets.jsx'
 import { ExerciseName } from '../components/ExerciseInfo.jsx'
 
 function verdict(rec) {
@@ -96,6 +98,16 @@ export default function WorkoutSummary({ workout, onDone }) {
               )
             })}
           </div>
+
+          {loggedSets(workout).length > 0 && (
+            <>
+              <div className="section-title">Your sets</div>
+              <div className="card tight">
+                <div className="tiny faint">Wrong weight or reps? Tap a set to fix it.</div>
+                <LoggedSets w={workout} update={next => set({ activeWorkout: next })} />
+              </div>
+            </>
+          )}
 
           {base.adjustments.length > 0 && (
             <>

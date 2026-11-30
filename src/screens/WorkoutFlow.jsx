@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useStore } from '../lib/store.jsx'
 import { useNow, useWakeLock } from '../lib/hooks.js'
-import { cues, say, unlockAudio } from '../lib/audio.js'
+import { cues, say, timedCues, unlockAudio } from '../lib/audio.js'
 import { formatClock, formatDuration } from '../lib/dates.js'
 import {
   NAG_EVERY_SEC, adjustStep, advance, autoAdvances, catchUp, currentStepDuration, dropLastSet, endEarly, goBack, restartStep, skipStep,
@@ -9,12 +9,14 @@ import {
   stepElapsedSec, summarizeSets,
 } from '../lib/engine.js'
 import { getExercise, loadStep, usesLoad } from '../lib/exercises.js'
-import { Sheet, Stepper } from '../components/ui.jsx'
+import { loggedSets } from '../lib/liveEdit.js'
+import { LoggedSets } from '../components/LoggedSets.jsx'
+import { Sheet, Stepper, toast } from '../components/ui.jsx'
 import WorkoutSummary from './WorkoutSummary.jsx'
 import WorkoutOverview from './WorkoutOverview.jsx'
 import { ExerciseInfoButton } from '../components/ExerciseInfo.jsx'
 
-const BEHIND_PROMPT_SEC = 180
+const BEHIND_PROMPT_SEC = 180 // ask again after falling this much further behind
 
 export default function WorkoutFlow({ onMinimize, onDone }) {
   const { activeWorkout: w, set, records } = useStore()
@@ -23,7 +25,7 @@ export default function WorkoutFlow({ onMinimize, onDone }) {
   const [menu, setMenu] = useState(false)
   const [overview, setOverview] = useState(false)
   const [noteEdit, setNoteEdit] = useState(null)
-  const [dismissedBehind, setDismissedBehind] = useState(0)
+  const [fixId, setFixId] = useState(null)
   useWakeLock(!!w && !w.finishedAt)
 
   const update = next => set({ activeWorkout: next })
@@ -45,8 +47,8 @@ export default function WorkoutFlow({ onMinimize, onDone }) {
       const step = next.steps[next.index]
       fire(`${step?.id ?? 'end'}:start`, () => {
         if (!step) return cues.finish()
-        if (step.kind === 'rest' || step.kind === 'transition') return cues.done()
-        cues.go()
+        if (step.kind === 'rest' || step.kind === 'transition') return timedCues.done()
+        timedCues.go()
         if (step.kind === 'set') say(`${step.label}. ${describeTarget(step.target)}`)
         else say(step.label + (step.side ? `, ${step.side}` : ''))
       })
@@ -58,13 +60,13 @@ export default function WorkoutFlow({ onMinimize, onDone }) {
     const total = currentStepDuration(w)
     const remaining = total - stepElapsedSec(w, now)
     if (autoAdvances(step)) {
-      if (step.kind !== 'timed' && total >= 30 && remaining <= 10 && remaining > 8) fire(`${step.id}:w10`, cues.warn)
-      for (const n of [3, 2, 1]) if (remaining <= n && remaining > n - 1) fire(`${step.id}:t${n}`, cues.tick)
+      if (step.kind !== 'timed' && total >= 30 && remaining <= 10 && remaining > 8) fire(`${step.id}:w10`, timedCues.warn)
+      for (const n of [3, 2, 1]) if (remaining <= n && remaining > n - 1) fire(`${step.id}:t${n}`, timedCues.tick)
     } else if (step.kind === 'set') {
       const over = overrunSec(w, now)
-      if (over > 0) fire(`${step.id}:nag${Math.floor(over / NAG_EVERY_SEC)}`, cues.nag)
+      if (over > 0) fire(`${step.id}:nag${Math.floor(over / NAG_EVERY_SEC)}`, timedCues.nag)
     } else if (step.kind === 'cardio' && remaining <= 0) {
-      fire(`${step.id}:end`, cues.done)
+      fire(`${step.id}:end`, timedCues.done)
     }
   })
 
@@ -97,7 +99,12 @@ export default function WorkoutFlow({ onMinimize, onDone }) {
 
   const blockCount = new Set(w.steps.map(s => s.blockId)).size
   const behind = p.behindSec
-  const showBehind = behind > BEHIND_PROMPT_SEC && behind > dismissedBehind + 60 && !w.pausedAt
+  const showBehind = behind > (w.behindAnsweredSec || 0) + BEHIND_PROMPT_SEC && !w.pausedAt
+  // Any answer closes the prompt. Kept with the workout, so minimizing doesn't bring it back.
+  const answerBehind = (next, msg) => {
+    update({ ...next, behindAnsweredSec: behind })
+    if (msg) toast(msg)
+  }
   const canDrop = lastDroppableSetIndex(w) >= 0
   const nextWork = w.steps.slice(w.index + 1).find(s => s.kind !== 'rest' && s.kind !== 'transition')
 
@@ -131,9 +138,9 @@ export default function WorkoutFlow({ onMinimize, onDone }) {
             <div className="callout bad stack tight">
               <div className="small"><b>{Math.round(behind / 60)} min behind.</b> Fix it:</div>
               <div className="row wrap">
-                <button className="btn small" onClick={() => update(shortenRests(w))}>Shorten rests 25%</button>
-                {canDrop && <button className="btn small" onClick={() => update(dropLastSet(w))}>Drop last set</button>}
-                <button className="btn small ghost" onClick={() => setDismissedBehind(behind)}>Ignore</button>
+                <button className="btn small" onClick={() => answerBehind(shortenRests(w), 'Rests shortened 25%')}>Shorten rests 25%</button>
+                {canDrop && <button className="btn small" onClick={() => answerBehind(dropLastSet(w), 'Last set dropped')}>Drop last set</button>}
+                <button className="btn small ghost" onClick={() => answerBehind(w)}>Ignore</button>
               </div>
             </div>
           </div>
@@ -142,9 +149,9 @@ export default function WorkoutFlow({ onMinimize, onDone }) {
         <div className="flow-main">
           {w.pausedAt && <div className="paused-pill">Paused · {formatDuration((now - w.pausedAt) / 1000)}</div>}
           {step.kind === 'set' ? (
-            <SetView key={step.id} w={w} step={step} elapsed={elapsed} over={over} records={records} onDone={done} note={note} />
+            <SetView key={[step.id, step.exerciseId, step.edited?.reps, step.edited?.load].join(':')} w={w} step={step} elapsed={elapsed} over={over} records={records} onDone={done} note={note} />
           ) : step.kind === 'rest' || step.kind === 'transition' ? (
-            <RestView step={step} remaining={remaining} total={total} next={nextWork} w={w} records={records} note={note} />
+            <RestView step={step} remaining={remaining} total={total} next={nextWork} w={w} records={records} note={note} onFix={setFixId} />
           ) : step.kind === 'timed' ? (
             <TimedView step={step} remaining={remaining} total={total} note={note} />
           ) : (
@@ -167,7 +174,20 @@ export default function WorkoutFlow({ onMinimize, onDone }) {
       </Sheet>
 
       <Sheet open={overview} onClose={() => setOverview(false)}>
-        {overview && <WorkoutOverview w={w} update={update} />}
+        {overview && <WorkoutOverview w={w} update={update} records={records} />}
+      </Sheet>
+      <Sheet open={!!fixId} onClose={() => setFixId(null)}>
+        {fixId && (
+          <div className="stack">
+            <div>
+              <h2>Fix a set</h2>
+              <div className="small muted">Tap the number to type it.</div>
+            </div>
+            <LoggedSets key={fixId} w={w} update={update} openId={fixId}
+              filter={s => s.blockId === w.steps.find(x => x.id === fixId)?.blockId} />
+            <button className="btn primary block" onClick={() => setFixId(null)}>Done</button>
+          </div>
+        )}
       </Sheet>
       <NoteSheet edit={noteEdit} setEdit={setNoteEdit}
         onSave={(target, text) => update(setExerciseNote(w, target.blockId, target.exerciseId, text))} />
@@ -252,9 +272,11 @@ function initialValues(w, step, records) {
   const prev = earlier && w.results[earlier.id]
   const last = lastPerformance(step.exerciseId, records)
   const targetReps = typeof step.target.reps === 'number' ? step.target.reps : parseInt(String(step.target.reps).match(/\d+/)?.[0] || '10', 10)
+  // A target changed mid-workout after that set wins over repeating it.
+  const keep = field => prev && (prev.endedAt ?? 0) > (step.edited?.[field] ?? 0)
   return {
-    reps: prev?.reps ?? targetReps,
-    load: prev?.load ?? step.target.load ?? (step.warmup ? null : last?.sets?.at(-1)?.load) ??
+    reps: (keep('reps') ? prev.reps : null) ?? targetReps,
+    load: (keep('load') ? prev.load : null) ?? step.target.load ?? (step.warmup ? null : last?.sets?.at(-1)?.load) ??
       (getExercise(step.exerciseId).equipment.includes('barbell') ? 20 : 0),
   }
 }
@@ -294,7 +316,7 @@ function SetView({ w, step, elapsed, over, records, onDone, note }) {
         {weighted ? (
           <div className="stack tight" style={{ alignItems: 'center' }}>
             <div className="field-label">Load (kg)</div>
-            <Stepper big label="load" value={vals.load} min={0} max={500} step={loadStep(step.exerciseId)}
+            <Stepper big label="load" value={vals.load} min={0} max={500} step={loadStep(step.exerciseId)} decimal
               format={v => (v ? v : '—')} onChange={load => setVals({ ...vals, load })} />
           </div>
         ) : null}
@@ -349,8 +371,10 @@ function NextCard({ next, w, records }) {
   )
 }
 
-function RestView({ step, remaining, total, next, w, records, note }) {
+function RestView({ step, remaining, total, next, w, records, note, onFix }) {
   const warn = remaining <= 10
+  const lastSet = loggedSets(w).at(-1)
+  const done = lastSet && w.results[lastSet.id]
   return (
     <>
       <div className="flow-kicker">{step.kind === 'transition' ? 'Set up next station' : step.label === 'Switch' || step.label === 'Switch sides' ? step.label : 'Rest'}</div>
@@ -358,6 +382,12 @@ function RestView({ step, remaining, total, next, w, records, note }) {
         <div className={`flow-timer small tnum${warn ? ' warn' : ''}`}>{formatDuration(Math.ceil(remaining))}</div>
         <div className="tiny faint">of {formatDuration(total)}</div>
       </Ring>
+      {done && (
+        <button type="button" className="chip fix-chip" onClick={() => onFix(lastSet.id)}>
+          <span className="ellipsis">{done.skipped ? 'Skipped' : 'Just done'}: {lastSet.label}{done.skipped ? '' : ` · ${done.reps}${done.load ? ` × ${done.load} kg` : ' reps'}`}</span>
+          <span aria-hidden="true">✎</span><span className="faint">Fix</span>
+        </button>
+      )}
       <NextCard next={next} w={w} records={records} />
       <div className="note-slot">{note}</div>
     </>
