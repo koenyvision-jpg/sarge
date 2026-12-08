@@ -6,8 +6,9 @@ import { formatClock, formatDuration } from '../lib/dates.js'
 import {
   NAG_EVERY_SEC, adjustStep, advance, autoAdvances, catchUp, currentStepDuration, dropLastSet, endEarly, goBack, restartStep, skipStep,
   lastDroppableSetIndex, lastPerformance, noteKey, noteTarget, overrunSec, pace, pause, resume, setExerciseNote, shortenRests,
-  stepElapsedSec, summarizeSets,
+  stepElapsedSec, summarizeSets, blockTitle, doFirst, doLast, movableBlockIds, postponableBlockId,
 } from '../lib/engine.js'
+import { blockExercises } from '../lib/adjust.js'
 import { getExercise, loadStep, usesLoad } from '../lib/exercises.js'
 import { loggedSets } from '../lib/liveEdit.js'
 import { LoggedSets } from '../components/LoggedSets.jsx'
@@ -26,6 +27,7 @@ export default function WorkoutFlow({ onMinimize, onDone }) {
   const [overview, setOverview] = useState(false)
   const [noteEdit, setNoteEdit] = useState(null)
   const [fixId, setFixId] = useState(null)
+  const [taken, setTaken] = useState(false)
   useWakeLock(!!w && !w.finishedAt)
 
   const update = next => set({ activeWorkout: next })
@@ -107,6 +109,11 @@ export default function WorkoutFlow({ onMinimize, onDone }) {
   }
   const canDrop = lastDroppableSetIndex(w) >= 0
   const nextWork = w.steps.slice(w.index + 1).find(s => s.kind !== 'rest' && s.kind !== 'transition')
+  // The block you're setting up or standing at, if another one can go first (machine taken).
+  const takenId = postponableBlockId(w)
+  const blockById = id => w.session.blocks.find(b => b.id === id)
+  const exerciseNames = b => [...new Set(blockExercises(b).map(e => getExercise(e.exerciseId).name))].join(' · ')
+  const putOff = (next, msg) => { unlockAudio(); update(next); setTaken(false); toast(msg) }
 
   const note = <NoteButton w={w} onOpen={(target, text) => setNoteEdit({ target, text, had: !!text })} />
 
@@ -158,6 +165,11 @@ export default function WorkoutFlow({ onMinimize, onDone }) {
             <CardioView key={step.id} step={step} label={w.session.blocks.find(b => b.id === step.blockId)?.label} elapsed={elapsed} total={total} onDone={done} note={note} />
           )}
         </div>
+        {takenId && !w.pausedAt && (
+          <div className="taken-row">
+            <button type="button" className="btn small ghost" onClick={() => setTaken(true)}>Machine taken? Do another first</button>
+          </div>
+        )}
         <TimerControls countdown={step.kind !== 'set'} paused={!!w.pausedAt} remaining={total - elapsed}
           canBack={w.index > 0} skipLabel={step.kind === 'rest' || step.kind === 'transition' ? 'Go now' : 'Skip'}
           onToggle={togglePause} {...control} />
@@ -171,6 +183,36 @@ export default function WorkoutFlow({ onMinimize, onDone }) {
           <button className="btn block" disabled={!canDrop} onClick={() => { update(dropLastSet(w)); setMenu(false) }}>Drop the last set</button>
           <button className="btn danger block" onClick={() => { update(endEarly(w, Date.now())); setMenu(false) }}>End workout now</button>
         </div>
+      </Sheet>
+
+      <Sheet open={taken && !!takenId} onClose={() => setTaken(false)}>
+        {taken && takenId && (
+          <div className="stack">
+            <div>
+              <h2>Machine taken?</h2>
+              <div className="small muted">Pick what to do now. {blockTitle(blockById(takenId))} comes right after it.</div>
+            </div>
+            <div className="list">
+              {movableBlockIds(w).filter(id => id !== takenId).map(id => {
+                const b = blockById(id)
+                const names = exerciseNames(b)
+                return (
+                  <button key={id} type="button" className="list-row"
+                    onClick={() => putOff(doFirst(w, id, Date.now()), `${blockTitle(b)} now, ${blockTitle(blockById(takenId))} after`)}>
+                    <div className="grow stack tight" style={{ minWidth: 0, gap: 2, textAlign: 'left' }}>
+                      <span className="bold ellipsis">{blockTitle(b)}</span>
+                      {names && names !== blockTitle(b) && <span className="tiny faint ellipsis">{names}</span>}
+                    </div>
+                    <span className="btn small">Do now</span>
+                  </button>
+                )
+              })}
+            </div>
+            <button type="button" className="btn block" onClick={() => putOff(doLast(w, Date.now()), `${blockTitle(blockById(takenId))} moved to the end`)}>
+              Do {blockTitle(blockById(takenId))} at the end
+            </button>
+          </div>
+        )}
       </Sheet>
 
       <Sheet open={overview} onClose={() => setOverview(false)}>

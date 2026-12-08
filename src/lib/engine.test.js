@@ -4,7 +4,7 @@ import {
   parseReps, compileSession, estimateSteps, startWorkout, advance, catchUp, pace,
   overrunSec, pause, resume, dropLastSet, shortenRests, buildWorkoutRecord, findPRs,
   extendStep, goBack, endEarly, adjustStep, restartStep, skipStep, stepElapsedSec, currentStepDuration,
-  setExerciseNote, noteTarget, setBlockRest, reorderBlocks, movableBlockIds, setKeepEdits, mainRest,
+  setExerciseNote, noteTarget, setBlockRest, reorderBlocks, movableBlockIds, doFirst, doLast, postponableBlockId, setKeepEdits, mainRest,
 } from './engine.js'
 import { buildSamplePlan } from './samplePlan.js'
 import { addDays, startOfWeek } from './dates.js'
@@ -303,6 +303,8 @@ test('during a transition the block being set up can still move; once started it
   assert.equal(w.steps[w.index].kind, 'transition')
   assert.equal(w.steps[w.index].blockId, 'c', 'now setting up the hold instead')
   w = advance(w, 999_000)
+  assert.deepEqual(movableBlockIds(w), ['c', 'b', 'd'], 'standing at it with nothing logged: it can still move')
+  w = advance(w, 1_100_000, { reps: 1 })
   assert.deepEqual(movableBlockIds(w), ['b', 'd'])
   assert.equal(reorderBlocks(w, ['c', 'd', 'b']).session.blocks.map(b => b.id).join(), 'a,c,d,b', 'c is locked, the rest moves')
 })
@@ -325,4 +327,42 @@ test('keep-for-future marks mid-workout rest and order edits only', () => {
   assert.deepEqual(w.adjustments.map(a => [a.type, !!a.keep]), [['shorten-rests', false], ['rest', true], ['reorder', true]])
   w = setKeepEdits(w, false)
   assert.ok(w.adjustments.every(a => !a.keep))
+})
+
+test('machine taken: put off the block you are standing at, before or after its transition', () => {
+  let w = startWorkout({ session: fourBlocks, now: 0, environment: 'gym' })
+  w = runTo(w, w.steps.findIndex(s => s.kind === 'transition'))
+  w = advance(w, 500_000) // transition done: standing at the first set of b
+  assert.equal(w.steps[w.index].blockId, 'b')
+  assert.equal(postponableBlockId(w), 'b')
+  const at = w.index
+  w = doFirst(w, 'd', 600_000)
+  assert.deepEqual(w.session.blocks.map(b => b.id), ['a', 'd', 'b', 'c'])
+  assert.equal(w.index, at)
+  assert.equal(w.steps[w.index].blockId, 'd')
+  assert.equal(w.steps[w.index].kind, 'transition', 'walk over to the other station')
+  assert.equal(w.stepStartedAt, 600_000, 'its clock starts now')
+  assert.equal(w.steps[at - 1].blockId, 'b', 'the transition already done stays in the past')
+  const bSteps = w.steps.slice(at).filter(s => s.blockId === 'b')
+  assert.equal(bSteps[0].kind, 'transition', 'b gets a new transition when it comes up')
+  assert.equal(new Set(w.steps.map(s => s.id)).size, w.steps.length, 'step ids stay unique')
+  assert.ok(w.steps.slice(at).every((s, i, all) => i === 0 || all[i - 1].blockId === s.blockId || s.kind === 'transition'),
+    'every block after the current one starts with a transition')
+
+  w = doLast(w, 610_000)
+  assert.deepEqual(w.session.blocks.map(b => b.id), ['a', 'b', 'c', 'd'])
+  assert.equal(w.steps[w.index].blockId, 'b')
+  assert.equal(postponableBlockId(w), 'b')
+})
+
+test('machine taken at the very first exercise: no transition before the new first block', () => {
+  let w = startWorkout({ session: fourBlocks, now: 0, environment: 'gym' })
+  assert.equal(postponableBlockId(w), 'a')
+  w = doFirst(w, 'c', 5_000)
+  assert.equal(w.index, 0)
+  assert.equal(w.steps[0].blockId, 'c')
+  assert.notEqual(w.steps[0].kind, 'transition')
+  assert.equal(w.steps.find(s => s.blockId === 'a').kind, 'transition')
+  w = advance(w, 10_000, { reps: 1 })
+  assert.equal(postponableBlockId(w), null, 'mid-block nothing is offered')
 })

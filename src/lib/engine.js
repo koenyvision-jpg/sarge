@@ -478,13 +478,16 @@ export function setBlockRest(state, blockId, sec) {
 
 /**
  * Index of the first step that may still move. Blocks with any step before it are locked
- * (done or under way). During a transition the block being set up can still move.
+ * (done or under way). During a transition the block being set up can still move, and so can
+ * the block you're standing at as long as nothing in it is logged yet (the machine is taken).
  */
 function firstMovableIndex(state) {
   const step = state.steps[state.index]
   if (!step) return state.steps.length
-  const from = step.kind === 'transition' ? state.index : state.index + 1
-  const locked = new Set(state.steps.slice(0, from).map(s => s.blockId))
+  const untouched = step.kind === 'transition' || state.steps.slice(0, state.index)
+    .every(s => s.blockId !== step.blockId || s.kind === 'transition')
+  const from = untouched ? state.index : state.index + 1
+  const locked = new Set(state.steps.slice(0, from).filter(s => !(untouched && s.blockId === step.blockId)).map(s => s.blockId))
   let i = from
   while (i < state.steps.length && locked.has(state.steps[i].blockId)) i++
   return i
@@ -499,8 +502,9 @@ export function movableBlockIds(state) {
  * Put the blocks that haven't started in a new order. Only steps that haven't happened move,
  * as whole blocks with their transition, so logged results and earlier edits (dropped sets,
  * changed rests) stay as they are. `order` lists movable block ids; unknown ids are ignored.
+ * A block whose transition already ran gets a fresh one; the first step of the workout never has one.
  */
-export function reorderBlocks(state, order) {
+export function reorderBlocks(state, order, now = Date.now()) {
   const start = firstMovableIndex(state)
   const movable = movableBlockIds(state)
   const wanted = order.filter(id => movable.includes(id))
@@ -509,6 +513,16 @@ export function reorderBlocks(state, order) {
 
   const groups = new Map(next.map(id => [id, []]))
   for (const s of state.steps.slice(start)) groups.get(s.blockId).push(s)
+  const transitionSec = state.session.transitionSec ?? DEFAULT_TRANSITION_SEC
+  next.forEach((id, k) => {
+    const g = groups.get(id)
+    const first = start === 0 && k === 0
+    if (first && g[0]?.kind === 'transition') g.shift()
+    else if (!first && g[0]?.kind !== 'transition' && transitionSec > 0) {
+      const n = state.steps.filter(s => s.id.startsWith(`${id}:mv`)).length
+      g.unshift({ blockId: id, blockIndex: g[0]?.blockIndex ?? 0, id: `${id}:mv${n}`, kind: 'transition', durationSec: transitionSec, label: 'Next up' })
+    }
+  })
   const oldOrder = state.session.blocks.map(b => b.id)
   const blocks = [
     ...state.session.blocks.filter(b => !movable.includes(b.id)),
@@ -519,7 +533,32 @@ export function reorderBlocks(state, order) {
     .map(s => (indexOf.has(s.blockId) && indexOf.get(s.blockId) !== s.blockIndex ? { ...s, blockIndex: indexOf.get(s.blockId) } : s))
   const newOrder = blocks.map(b => b.id)
   const adjustments = noteEdit(state, { type: 'reorder', from: oldOrder, to: newOrder, at: 'during' }, a => !a.blockId)
-  return { ...state, session: { ...state.session, blocks }, steps, adjustments }
+  const out = { ...state, session: { ...state.session, blocks }, steps, adjustments }
+  // A different step is up now: its clock starts fresh.
+  if (steps[state.index]?.id !== state.steps[state.index]?.id) Object.assign(out, { stepStartedAt: clockOf(state, now), stepExtraSec: 0 })
+  return out
+}
+
+/** "Machine taken": do `blockId` now and the block you were about to start right after it. */
+export function doFirst(state, blockId, now) {
+  const movable = movableBlockIds(state)
+  return reorderBlocks(state, [blockId, ...movable.filter(id => id !== blockId)], now)
+}
+
+/** "Machine taken": push the block you were about to start to the end of the workout. */
+export function doLast(state, now) {
+  const [head, ...rest] = movableBlockIds(state)
+  return reorderBlocks(state, [...rest, head], now)
+}
+
+/**
+ * The block you're setting up or standing at, if it can still be put off for another one
+ * (nothing in it is logged and some other block is left). Null otherwise.
+ */
+export function postponableBlockId(state) {
+  const step = state.steps[state.index]
+  const movable = movableBlockIds(state)
+  return step && movable.length > 1 && movable[0] === step.blockId ? step.blockId : null
 }
 
 const KEEPABLE = new Set(['rest', 'reorder', 'sets', 'reps', 'load', 'swap', 'add', 'remove'])

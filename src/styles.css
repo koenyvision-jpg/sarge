@@ -463,3 +463,6 @@ a.btn { text-decoration: none; }
 .logged-set + .logged-set { border-top: 1px solid var(--border); }
 .logged-head { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 42px; text-align: left; color: var(--text); }
 .fix-chip { align-self: center; max-width: 100%; min-width: 0; }
+
+/* "Machine taken?" under the workout screen */
+.taken-row { display: flex; justify-content: center; padding: 0 var(--gutter) 6px; }
